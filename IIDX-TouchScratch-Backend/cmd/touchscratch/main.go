@@ -4,8 +4,11 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net"
 	"os"
 	"os/signal"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,6 +29,7 @@ const (
 
 func main() {
 	log.Println("IIDX TouchScratch Backend")
+	logWirelessIPv4Addresses()
 
 	processor := input.NewProcessor()
 
@@ -132,6 +136,80 @@ func main() {
 	}
 
 	cleanup()
+}
+
+func logWirelessIPv4Addresses() {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		log.Printf("Could not inspect network interfaces: %v", err)
+		return
+	}
+
+	var wirelessAddresses []string
+	var otherAddresses []string
+
+	for _, networkInterface := range interfaces {
+		if networkInterface.Flags&net.FlagUp == 0 ||
+			networkInterface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+
+		addresses, err := networkInterface.Addrs()
+		if err != nil {
+			log.Printf(
+				"Could not read addresses for network interface %q: %v",
+				networkInterface.Name,
+				err,
+			)
+			continue
+		}
+
+		target := &otherAddresses
+		interfaceName := strings.ToLower(networkInterface.Name)
+		if strings.Contains(interfaceName, "wi-fi") ||
+			strings.Contains(interfaceName, "wifi") ||
+			strings.Contains(interfaceName, "wlan") ||
+			strings.Contains(interfaceName, "wireless") {
+			target = &wirelessAddresses
+		}
+
+		for _, address := range addresses {
+			var ip net.IP
+			switch value := address.(type) {
+			case *net.IPNet:
+				ip = value.IP
+			case *net.IPAddr:
+				ip = value.IP
+			}
+
+			if ipv4 := ip.To4(); ipv4 != nil && !ipv4.IsLoopback() {
+				*target = append(
+					*target,
+					fmt.Sprintf("%s (%s)", ipv4, networkInterface.Name),
+				)
+			}
+		}
+	}
+
+	sort.Strings(wirelessAddresses)
+	if len(wirelessAddresses) > 0 {
+		for _, address := range wirelessAddresses {
+			log.Printf("Wi-Fi IPv4 address: %s", address)
+		}
+		return
+	}
+
+	log.Println("No active Wi-Fi interface name detected.")
+	sort.Strings(otherAddresses)
+	if len(otherAddresses) == 0 {
+		log.Println("No active non-loopback IPv4 addresses found.")
+		return
+	}
+
+	log.Println("Active non-loopback IPv4 interfaces:")
+	for _, address := range otherAddresses {
+		log.Printf("  %s", address)
+	}
 }
 
 // runAnalogOutput sends the latest physics position to Spice2X at 120 Hz.
