@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"math"
 	"os"
@@ -17,54 +18,14 @@ import (
 )
 
 const (
-	spiceAddress = "127.0.0.1:1337"
-	analogName   = "Turntable P1"
-	outputRate   = time.Second / 120
+	spiceAddress  = "127.0.0.1:1337"
+	analogName    = "Turntable P1"
+	outputRate    = time.Second / 120
+	retryInterval = 10 * time.Second
 )
 
 func main() {
 	log.Println("IIDX TouchScratch Backend")
-
-	// Connect to Spice2X.
-	spiceClient, err := spice2x.Connect(spiceAddress)
-	if err != nil {
-		log.Fatalf("Spice2X connection failed: %v", err)
-	}
-
-	log.Println("Connected to Spice2X")
-
-	// Verify that the requested analog exists.
-	analogs, err := spiceClient.ReadAnalogs()
-	if err != nil {
-		spiceClient.Close()
-		log.Fatalf("Failed to read Spice2X analogs: %v", err)
-	}
-
-	found := false
-
-	for _, analog := range analogs {
-		if analog.Name == analogName {
-			found = true
-			log.Printf(
-				"Found %s: value=%.2f active=%v",
-				analog.Name,
-				analog.State,
-				analog.Active,
-			)
-			break
-		}
-	}
-
-	if !found {
-		spiceClient.Close()
-		log.Fatalf("Spice2X analog not found: %s", analogName)
-	}
-
-	// Clear any override left by a previous run.
-	if err := spiceClient.ResetAnalog(analogName); err != nil {
-		spiceClient.Close()
-		log.Fatalf("Failed to reset P1 analog: %v", err)
-	}
 
 	processor := input.NewProcessor()
 
@@ -88,7 +49,6 @@ func main() {
 	outputDone := make(chan struct{})
 
 	go runAnalogOutput(
-		spiceClient,
 		&latestPosition,
 		stopOutput,
 		outputDone,
@@ -103,16 +63,6 @@ func main() {
 
 			close(stopOutput)
 			<-outputDone
-
-			if err := spiceClient.ResetAnalog(analogName); err != nil {
-				log.Printf("Failed to reset P1 analog: %v", err)
-			} else {
-				log.Println("P1 analog restored")
-			}
-
-			if err := spiceClient.Close(); err != nil {
-				log.Printf("Spice2X disconnect error: %v", err)
-			}
 		})
 	}
 
@@ -184,15 +134,107 @@ func main() {
 	cleanup()
 }
 
-// runAnalogOutput sends the latest physics position to Spice2X at 60 Hz.
+// runAnalogOutput sends the latest physics position to Spice2X at 120 Hz.
 func runAnalogOutput(
-	client *spice2x.Client,
 	latestPosition *atomic.Uint64,
 	stop <-chan struct{},
 	done chan<- struct{},
 ) {
 	defer close(done)
 
+	var client *spice2x.Client
+	defer func() {
+		if client == nil {
+			return
+		}
+		if err := client.ResetAnalog(analogName); err != nil {
+			log.Printf("Failed to reset P1 analog: %v", err)
+		} else {
+			log.Println("P1 analog restored")
+		}
+		if err := client.Close(); err != nil {
+			log.Printf("Spice2X disconnect error: %v", err)
+		}
+	}()
+
+	for {
+		var err error
+		client, err = connectSpice()
+		if err != nil {
+			log.Printf("Spice2X connection failed: %v; retrying in %s", err, retryInterval)
+			if !waitForRetry(stop) {
+				return
+			}
+			continue
+		}
+
+		log.Println("Connected to Spice2X")
+		err = writeAnalogOutput(client, latestPosition, stop)
+		if err == nil {
+			return
+		}
+
+		log.Printf("Spice2X analog output failed: %v", err)
+		if closeErr := client.Close(); closeErr != nil {
+			log.Printf("Spice2X disconnect error: %v", closeErr)
+		}
+		client = nil
+
+		if !waitForRetry(stop) {
+			return
+		}
+	}
+}
+
+func connectSpice() (*spice2x.Client, error) {
+	client, err := spice2x.Connect(spiceAddress)
+	if err != nil {
+		return nil, err
+	}
+
+	analogs, err := client.ReadAnalogs()
+	if err != nil {
+		if closeErr := client.Close(); closeErr != nil {
+			log.Printf("Spice2X disconnect error: %v", closeErr)
+		}
+		return nil, fmt.Errorf("read Spice2X analogs: %w", err)
+	}
+
+	found := false
+	for _, analog := range analogs {
+		if analog.Name == analogName {
+			found = true
+			log.Printf(
+				"Found %s: value=%.2f active=%v",
+				analog.Name,
+				analog.State,
+				analog.Active,
+			)
+			break
+		}
+	}
+	if !found {
+		if closeErr := client.Close(); closeErr != nil {
+			log.Printf("Spice2X disconnect error: %v", closeErr)
+		}
+		return nil, fmt.Errorf("Spice2X analog not found: %s", analogName)
+	}
+
+	if err := client.ResetAnalog(analogName); err != nil {
+		if closeErr := client.Close(); closeErr != nil {
+			log.Printf("Spice2X disconnect error: %v", closeErr)
+		}
+		return nil, fmt.Errorf("reset P1 analog: %w", err)
+	}
+
+	return client, nil
+}
+
+func writeAnalogOutput(
+	client *spice2x.Client,
+	latestPosition *atomic.Uint64,
+	stop <-chan struct{},
+) error {
 	ticker := time.NewTicker(outputRate)
 	defer ticker.Stop()
 
@@ -201,7 +243,7 @@ func runAnalogOutput(
 	for {
 		select {
 		case <-stop:
-			return
+			return nil
 
 		case <-ticker.C:
 			position := math.Float64frombits(
@@ -217,12 +259,23 @@ func runAnalogOutput(
 			}
 
 			if err := client.WriteAnalog(analogName, value); err != nil {
-				log.Printf("Spice2X analog output failed: %v", err)
-				return
+				return err
 			}
 
 			lastValue = value
 		}
+	}
+}
+
+func waitForRetry(stop <-chan struct{}) bool {
+	timer := time.NewTimer(retryInterval)
+	defer timer.Stop()
+
+	select {
+	case <-stop:
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 
