@@ -4,6 +4,8 @@ import android.graphics.Color as AndroidColor
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.MotionEvent
 import android.view.View
@@ -11,46 +13,109 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.cypherusuh.iidxtouch.network.UdpClient
+import kotlin.math.PI
 
 class MainActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "IIDXTouch"
-        private const val BACKEND_IP = "192.168.1.69"
+        private const val DEFAULT_BACKEND_IP = "192.168.1.69"
         private const val BACKEND_PORT = 6699
+        private const val CONNECTION_TIMEOUT_MS = 5_000L
+        private const val PREFERENCES_NAME = "backend_settings"
+        private const val BACKEND_IP_KEY = "backend_ip"
+        private const val DISK_BACKGROUND_COLOR_KEY = "disk_background_color"
+        private const val LINES_COLOR_KEY = "lines_color"
+        private const val BACKGROUND_COLOR_KEY = "background_color"
     }
 
-    private var connected by mutableStateOf(false)
+    private var connectionStatus by mutableStateOf(BackendConnectionStatus.CONNECTING)
+    private var backendIp by mutableStateOf(DEFAULT_BACKEND_IP)
+    private var diskBackgroundColor by mutableStateOf(ScratchAppearanceDefaults.diskBackground)
+    private var linesColor by mutableStateOf(ScratchAppearanceDefaults.lines)
+    private var backgroundColor by mutableStateOf(ScratchAppearanceDefaults.background)
+    private var localPlatterRotation by mutableFloatStateOf(0f)
     private var angularVelocity by mutableFloatStateOf(0f)
     private var averageRadius by mutableFloatStateOf(0f)
     private var touchAngle by mutableFloatStateOf(0f)
     private var fingerCount by mutableIntStateOf(0)
     private var lastTelemetryAt by mutableLongStateOf(0L)
 
-    private lateinit var udpClient: UdpClient
+    private var udpClient: UdpClient? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var connectionAttempt = 0
+    private var connectionTimeout: Runnable? = null
     private lateinit var touchHandler: ScratchTouchHandler
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        val preferences = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
+        backendIp = preferences
+            .getString(BACKEND_IP_KEY, DEFAULT_BACKEND_IP)
+            ?: DEFAULT_BACKEND_IP
+        diskBackgroundColor = Color(
+            preferences.getInt(
+                DISK_BACKGROUND_COLOR_KEY,
+                ScratchAppearanceDefaults.diskBackground.toArgb()
+            )
+        )
+        linesColor = Color(
+            preferences.getInt(
+                LINES_COLOR_KEY,
+                ScratchAppearanceDefaults.lines.toArgb()
+            )
+        )
+        backgroundColor = Color(
+            preferences.getInt(
+                BACKGROUND_COLOR_KEY,
+                ScratchAppearanceDefaults.background.toArgb()
+            )
+        )
+
         configureWindow()
-        initializeNetwork()
         initializeTouchHandler()
 
         setContent {
             ScratchScreen(
-                connected = connected,
+                connectionStatus = connectionStatus,
+                backendIp = backendIp,
+                diskBackgroundColor = diskBackgroundColor,
+                linesColor = linesColor,
+                backgroundColor = backgroundColor,
+                localPlatterRotation = localPlatterRotation,
                 angularVelocity = angularVelocity,
                 averageRadius = averageRadius,
                 touchAngle = touchAngle,
                 fingerCount = fingerCount,
                 lastTelemetryAt = lastTelemetryAt,
+                onReconnect = ::reconnectToBackend,
+                onDiskBackgroundColorChanged = { color ->
+                    updateAppearanceColor(
+                        DISK_BACKGROUND_COLOR_KEY,
+                        color
+                    ) { diskBackgroundColor = it }
+                },
+                onLinesColorChanged = { color ->
+                    updateAppearanceColor(
+                        LINES_COLOR_KEY,
+                        color
+                    ) { linesColor = it }
+                },
+                onBackgroundColorChanged = { color ->
+                    updateAppearanceColor(
+                        BACKGROUND_COLOR_KEY,
+                        color
+                    ) { backgroundColor = it }
+                },
                 onTouchEvent = ::handleTouchEvent,
                 onTouchAreaSizeChanged = { size ->
                     touchHandler.updateSize(
@@ -67,7 +132,7 @@ class MainActivity : ComponentActivity() {
 
         configureGestureExclusion()
 
-        udpClient.start()
+        connectToBackend(backendIp)
     }
 
     private fun configureWindow() {
@@ -138,14 +203,35 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun initializeNetwork() {
-        udpClient = UdpClient(
-            host = BACKEND_IP,
+    private fun connectToBackend(host: String) {
+        connectionTimeout?.let(mainHandler::removeCallbacks)
+        connectionTimeout = null
+        connectionAttempt += 1
+        val attempt = connectionAttempt
+        udpClient?.close()
+
+        if (host.isBlank()) {
+            connectionStatus = BackendConnectionStatus.FAILED
+            Log.e(TAG, "Backend IP cannot be empty")
+            return
+        }
+
+        connectionStatus = BackendConnectionStatus.CONNECTING
+        val client = UdpClient(
+            host = host,
             port = BACKEND_PORT,
 
             onConnected = {
                 runOnUiThread {
-                    connected = true
+                    if (
+                        attempt != connectionAttempt ||
+                        connectionStatus != BackendConnectionStatus.CONNECTING
+                    ) {
+                        return@runOnUiThread
+                    }
+                    connectionTimeout?.let(mainHandler::removeCallbacks)
+                    connectionTimeout = null
+                    connectionStatus = BackendConnectionStatus.CONNECTED
                 }
             },
 
@@ -156,12 +242,16 @@ class MainActivity : ComponentActivity() {
                 )
 
                 runOnUiThread {
-                    connected = false
+                    if (attempt != connectionAttempt) return@runOnUiThread
+                    connectionTimeout?.let(mainHandler::removeCallbacks)
+                    connectionTimeout = null
+                    connectionStatus = BackendConnectionStatus.FAILED
                 }
             },
 
             onTelemetry = { packet ->
                 runOnUiThread {
+                    if (attempt != connectionAttempt) return@runOnUiThread
                     angularVelocity = packet.deltaAngle
                     averageRadius = packet.averageRadius
                     touchAngle = packet.touchAngle
@@ -172,12 +262,53 @@ class MainActivity : ComponentActivity() {
                 }
             }
         )
+
+        udpClient = client
+        connectionTimeout = Runnable {
+            if (
+                attempt == connectionAttempt &&
+                connectionStatus == BackendConnectionStatus.CONNECTING
+            ) {
+                connectionStatus = BackendConnectionStatus.FAILED
+                connectionTimeout = null
+                client.close()
+            }
+        }.also {
+            mainHandler.postDelayed(it, CONNECTION_TIMEOUT_MS)
+        }
+        client.start()
+    }
+
+    private fun reconnectToBackend(host: String) {
+        val trimmedHost = host.trim()
+        backendIp = trimmedHost
+        getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
+            .edit()
+            .putString(BACKEND_IP_KEY, trimmedHost)
+            .apply()
+        connectToBackend(trimmedHost)
+    }
+
+    private fun updateAppearanceColor(
+        key: String,
+        color: Color,
+        updateState: (Color) -> Unit
+    ) {
+        updateState(color)
+        getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
+            .edit()
+            .putInt(key, color.toArgb())
+            .apply()
     }
 
     private fun initializeTouchHandler() {
         touchHandler = ScratchTouchHandler(
             onSample = { sample ->
-                udpClient.sendTouch(
+                localPlatterRotation =
+                    (localPlatterRotation +
+                            sample.deltaAngle * (180f / PI.toFloat())) % 360f
+
+                udpClient?.sendTouch(
                     deltaAngle = sample.deltaAngle,
                     averageRadius = sample.averageRadius,
                     touchAngle = sample.touchAngle,
@@ -187,7 +318,7 @@ class MainActivity : ComponentActivity() {
             },
 
             onRelease = { timestamp ->
-                udpClient.sendRelease(timestamp)
+                udpClient?.sendRelease(timestamp)
             }
         )
     }
@@ -197,9 +328,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (::udpClient.isInitialized) {
-            udpClient.close()
-        }
+        connectionTimeout?.let(mainHandler::removeCallbacks)
+        connectionAttempt += 1
+        udpClient?.close()
 
         super.onDestroy()
     }

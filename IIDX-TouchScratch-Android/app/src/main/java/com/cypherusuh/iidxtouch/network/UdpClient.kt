@@ -19,6 +19,8 @@ class UdpClient(
 ) {
     companion object {
         private const val TAG = "IIDXTouchUDP"
+        private const val CONNECT_TIMEOUT_MS = 5_000L
+        private const val RETRY_INTERVAL_MS = 500L
     }
 
     private val executor = Executors.newSingleThreadExecutor()
@@ -43,10 +45,15 @@ class UdpClient(
         executor.execute {
             try {
                 val address = InetAddress.getByName(host)
+                if (closed) return@execute
                 resolvedAddress = address
 
                 val udpSocket = DatagramSocket()
                 socket = udpSocket
+                if (closed) {
+                    udpSocket.close()
+                    return@execute
+                }
                 udpSocket.soTimeout = 500
 
                 val hello = ScratchProtocol.encode(
@@ -65,9 +72,18 @@ class UdpClient(
                 )
 
                 var acknowledged = false
+                val deadline =
+                    SystemClock.elapsedRealtime() + CONNECT_TIMEOUT_MS
 
-                repeat(6) {
-                    if (acknowledged) return@repeat
+                while (!acknowledged) {
+                    val remainingTime =
+                        deadline - SystemClock.elapsedRealtime()
+                    if (remainingTime <= 0) break
+
+                    udpSocket.soTimeout = minOf(
+                        RETRY_INTERVAL_MS,
+                        remainingTime
+                    ).toInt().coerceAtLeast(1)
 
                     udpSocket.send(
                         DatagramPacket(
@@ -93,7 +109,7 @@ class UdpClient(
                             acknowledged = true
                         }
                     } catch (_: SocketTimeoutException) {
-                        // Retry HELLO.
+                        // Retry HELLO until the connection deadline.
                     }
                 }
 
@@ -113,8 +129,13 @@ class UdpClient(
             } catch (error: Exception) {
                 connected = false
 
-                Log.e(TAG, "Connection failed", error)
-                onError(error.message ?: "Unknown connection error")
+                if (!closed) {
+                    socket?.close()
+                    socket = null
+                    executor.shutdown()
+                    Log.e(TAG, "Connection failed", error)
+                    onError(error.message ?: "Unknown connection error")
+                }
             }
         }
     }

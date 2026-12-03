@@ -3,12 +3,14 @@ package com.cypherusuh.iidxtouch
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -19,27 +21,53 @@ import java.util.Locale
 
 @Composable
 fun ConnectionAndVelocityPanel(
-    connected: Boolean,
+    connectionStatus: BackendConnectionStatus,
     angularVelocity: Float,
+    onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
-        modifier = modifier,
+        modifier = modifier.fillMaxWidth(),
         horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally
     ) {
         Text(
-            text = if (connected) "BACKEND CONNECTED" else "CONNECTING...",
-            color = if (connected) Color(0xFF4CAF50) else Color(0xFFFFB74D),
+            text = when (connectionStatus) {
+                BackendConnectionStatus.CONNECTING -> "CONNECTING..."
+                BackendConnectionStatus.CONNECTED -> "BACKEND CONNECTED"
+                BackendConnectionStatus.FAILED -> "CONNECTION FAILED"
+            },
+            color = when (connectionStatus) {
+                BackendConnectionStatus.CONNECTING -> Color(0xFFFFB74D)
+                BackendConnectionStatus.CONNECTED -> Color(0xFF4CAF50)
+                BackendConnectionStatus.FAILED -> Color(0xFFF44336)
+            },
             fontSize = 13.sp
         )
 
         Spacer(Modifier.height(12.dp))
 
-        Text(
-            text = String.format(Locale.US, "%.2f rad/s", angularVelocity),
-            color = Color.White,
-            fontSize = 30.sp
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+        ) {
+            Button(
+                onClick = onOpenSettings,
+                modifier = Modifier
+                    .align(androidx.compose.ui.Alignment.CenterStart)
+                    .padding(start = 24.dp)
+                    .height(48.dp)
+            ) {
+                Text("Settings", color = Color.White)
+            }
+
+            Text(
+                text = String.format(Locale.US, "%.2f rad/s", angularVelocity),
+                color = Color.White,
+                fontSize = 30.sp,
+                modifier = Modifier.align(androidx.compose.ui.Alignment.Center)
+            )
+        }
 
         Text(
             text = when {

@@ -12,11 +12,19 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.cos
 import kotlin.math.sin
 
+internal object ScratchAppearanceDefaults {
+    val diskBackground = Color(0xFF292929)
+    val lines = Color(0xFFAAAAAA)
+    val background = Color.Black
+}
+
 @Composable
 fun Platter(
     rotation: Float,
     touchAngle: Float,
     touchRadius: Float,
+    diskBackgroundColor: Color,
+    linesColor: Color,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
@@ -25,20 +33,20 @@ fun Platter(
 
         rotate(rotation, pivot = center) {
             drawCircle(
-                color = Color(0xFF292929),
+                color = diskBackgroundColor,
                 radius = radius,
                 center = center
             )
 
             drawCircle(
-                color = Color(0xFF555555),
+                color = scaledColor(linesColor, 0.5f),
                 radius = radius * 0.86f,
                 center = center,
                 style = Stroke(width = 2.dp.toPx())
             )
 
             drawCircle(
-                color = Color(0xFF444444),
+                color = scaledColor(linesColor, 0.4f),
                 radius = radius * 0.55f,
                 center = center,
                 style = Stroke(width = 2.dp.toPx())
@@ -50,9 +58,9 @@ fun Platter(
                 rotate(index * 6f, pivot = center) {
                     drawLine(
                         color = if (major) {
-                            Color(0xFFAAAAAA)
+                            linesColor
                         } else {
-                            Color(0xFF666666)
+                            scaledColor(linesColor, 0.6f)
                         },
                         start = Offset(
                             center.x,
@@ -114,3 +122,10 @@ fun Platter(
         )
     }
 }
+
+private fun scaledColor(color: Color, factor: Float) = Color(
+    red = color.red * factor,
+    green = color.green * factor,
+    blue = color.blue * factor,
+    alpha = color.alpha
+)
