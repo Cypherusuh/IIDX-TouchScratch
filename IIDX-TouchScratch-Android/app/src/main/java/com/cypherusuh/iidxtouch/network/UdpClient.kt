@@ -2,6 +2,8 @@ package com.cypherusuh.iidxtouch.network
 
 import android.os.SystemClock
 import android.util.Log
+import com.cypherusuh.iidxtouch.PhysicsSettings
+import com.cypherusuh.iidxtouch.bounded
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -13,7 +15,8 @@ import java.util.concurrent.atomic.AtomicInteger
 class UdpClient(
     private val host: String,
     private val port: Int,
-    private val onConnected: () -> Unit,
+    private val physicsSettings: PhysicsSettings,
+    private val onConnected: (PhysicsSettings) -> Unit,
     private val onError: (String) -> Unit,
     private val onTelemetry: (ScratchPacket) -> Unit
 ) {
@@ -119,10 +122,75 @@ class UdpClient(
                     )
                 }
 
+                val configSequence = sequence.getAndIncrement()
+                val configPacket = ScratchProtocol.encode(
+                    ScratchPacket(
+                        type = ScratchProtocol.TYPE_PHYSICS_CONFIG,
+                        sessionId = sessionId,
+                        sequence = configSequence,
+                        timestamp = 0L,
+                        friction = physicsSettings.friction,
+                        stopThreshold = physicsSettings.stopThreshold,
+                        velocityWindowMs = physicsSettings.velocityWindowMs,
+                        inputResetGapMs = physicsSettings.inputResetGapMs
+                    )
+                )
+                var appliedSettings: PhysicsSettings? = null
+
+                while (appliedSettings == null) {
+                    val remainingTime =
+                        deadline - SystemClock.elapsedRealtime()
+                    if (remainingTime <= 0) break
+
+                    udpSocket.soTimeout = minOf(
+                        RETRY_INTERVAL_MS,
+                        remainingTime
+                    ).toInt().coerceAtLeast(1)
+                    udpSocket.send(
+                        DatagramPacket(
+                            configPacket,
+                            configPacket.size,
+                            address,
+                            port
+                        )
+                    )
+
+                    try {
+                        responsePacket.length = response.size
+                        udpSocket.receive(responsePacket)
+
+                        val configAck = ScratchProtocol.decode(
+                            response.copyOf(responsePacket.length)
+                        )
+
+                        if (
+                            configAck?.type == ScratchProtocol.TYPE_PHYSICS_CONFIG_ACK &&
+                            configAck.sessionId == sessionId &&
+                            configAck.sequence == configSequence
+                        ) {
+                            appliedSettings = PhysicsSettings(
+                                friction = configAck.friction,
+                                stopThreshold = configAck.stopThreshold,
+                                velocityWindowMs = configAck.velocityWindowMs,
+                                inputResetGapMs = configAck.inputResetGapMs
+                            ).bounded()
+                        }
+                    } catch (_: SocketTimeoutException) {
+                        // Retry configuration until the connection deadline.
+                    }
+                }
+
+                if (appliedSettings == null) {
+                    throw IllegalStateException(
+                        "Backend did not acknowledge physics settings"
+                    )
+                }
+
+                udpSocket.soTimeout = RETRY_INTERVAL_MS.toInt()
                 connected = true
 
                 Log.i(TAG, "Connected to $host:$port")
-                onConnected()
+                onConnected(appliedSettings)
 
                 startReceiver(udpSocket)
 

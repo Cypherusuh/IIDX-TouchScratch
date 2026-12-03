@@ -99,3 +99,26 @@ func TestPositionAccumulates(t *testing.T) {
 		t.Fatalf("expected position 10, got %f", state.Position)
 	}
 }
+
+func TestConfigureBoundsPhysicsSettingsWithoutResettingState(t *testing.T) {
+	scratch := NewScratch(DefaultConfig())
+	scratch.Update(Input{
+		Velocity: 10,
+		Touching: true,
+	}, time.Second)
+
+	scratch.Configure(Config{
+		Friction:      100,
+		StopThreshold: -1,
+	})
+
+	state := scratch.State()
+	if state.Position != 10 || state.Velocity != 10 {
+		t.Fatalf("config update changed physics state: %+v", state)
+	}
+
+	state = scratch.Update(Input{Touching: false}, time.Millisecond)
+	if state.Velocity >= 10 {
+		t.Fatalf("expected configured friction to reduce velocity, got %f", state.Velocity)
+	}
+}

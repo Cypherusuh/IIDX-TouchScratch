@@ -33,9 +33,7 @@ func main() {
 
 	processor := input.NewProcessor()
 
-	scratch := physics.NewScratch(physics.Config{
-		Friction: 4.0,
-	})
+	scratch := physics.NewScratch(physics.DefaultConfig())
 
 	var (
 		touching      bool
@@ -131,7 +129,43 @@ func main() {
 
 	log.Println("Listening for Android touch input on UDP :6699")
 
-	if err := network.ListenUDP(":6699", onTouch, onTick); err != nil {
+	onConfigure := func(packet protocol.Packet) protocol.Packet {
+		inputConfig := input.NormalizeConfig(input.Config{
+			VelocityWindow: time.Duration(packet.VelocityWindowMS) *
+				time.Millisecond,
+			InputResetGap: time.Duration(packet.InputResetGapMS) *
+				time.Millisecond,
+		})
+		physicsConfig := physics.NormalizeConfig(physics.Config{
+			Friction:      float64(packet.Friction),
+			StopThreshold: float64(packet.StopThreshold),
+		})
+
+		processor.Configure(inputConfig)
+		scratch.Configure(physicsConfig)
+
+		log.Printf(
+			"Physics settings applied: friction=%.3f velocityWindow=%dms inputResetGap=%dms stopThreshold=%.4frad/s",
+			physicsConfig.Friction,
+			inputConfig.VelocityWindow.Milliseconds(),
+			inputConfig.InputResetGap.Milliseconds(),
+			physicsConfig.StopThreshold,
+		)
+
+		return protocol.Packet{
+			Friction:         float32(physicsConfig.Friction),
+			StopThreshold:    float32(physicsConfig.StopThreshold),
+			VelocityWindowMS: uint32(inputConfig.VelocityWindow.Milliseconds()),
+			InputResetGapMS:  uint32(inputConfig.InputResetGap.Milliseconds()),
+		}
+	}
+
+	if err := network.ListenUDP(
+		":6699",
+		onTouch,
+		onTick,
+		onConfigure,
+	); err != nil {
 		log.Printf("UDP server stopped: %v", err)
 	}
 

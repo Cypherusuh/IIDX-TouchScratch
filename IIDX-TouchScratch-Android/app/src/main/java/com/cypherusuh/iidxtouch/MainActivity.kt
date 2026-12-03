@@ -35,6 +35,10 @@ class MainActivity : ComponentActivity() {
         private const val DISK_BACKGROUND_COLOR_KEY = "disk_background_color"
         private const val LINES_COLOR_KEY = "lines_color"
         private const val BACKGROUND_COLOR_KEY = "background_color"
+        private const val FRICTION_KEY = "physics_friction"
+        private const val VELOCITY_WINDOW_KEY = "physics_velocity_window_ms"
+        private const val INPUT_RESET_GAP_KEY = "physics_input_reset_gap_ms"
+        private const val STOP_THRESHOLD_KEY = "physics_stop_threshold"
     }
 
     private var connectionStatus by mutableStateOf(BackendConnectionStatus.CONNECTING)
@@ -42,6 +46,7 @@ class MainActivity : ComponentActivity() {
     private var diskBackgroundColor by mutableStateOf(ScratchAppearanceDefaults.diskBackground)
     private var linesColor by mutableStateOf(ScratchAppearanceDefaults.lines)
     private var backgroundColor by mutableStateOf(ScratchAppearanceDefaults.background)
+    private var physicsSettings by mutableStateOf(PhysicsSettings())
     private var localPlatterRotation by mutableFloatStateOf(0f)
     private var angularVelocity by mutableFloatStateOf(0f)
     private var averageRadius by mutableFloatStateOf(0f)
@@ -80,6 +85,21 @@ class MainActivity : ComponentActivity() {
                 ScratchAppearanceDefaults.background.toArgb()
             )
         )
+        physicsSettings = PhysicsSettings(
+            friction = preferences.getFloat(FRICTION_KEY, DEFAULT_FRICTION),
+            velocityWindowMs = preferences.getInt(
+                VELOCITY_WINDOW_KEY,
+                DEFAULT_VELOCITY_WINDOW_MS
+            ),
+            inputResetGapMs = preferences.getInt(
+                INPUT_RESET_GAP_KEY,
+                DEFAULT_INPUT_RESET_GAP_MS
+            ),
+            stopThreshold = preferences.getFloat(
+                STOP_THRESHOLD_KEY,
+                DEFAULT_STOP_THRESHOLD
+            )
+        ).bounded()
 
         configureWindow()
         initializeTouchHandler()
@@ -91,6 +111,7 @@ class MainActivity : ComponentActivity() {
                 diskBackgroundColor = diskBackgroundColor,
                 linesColor = linesColor,
                 backgroundColor = backgroundColor,
+                physicsSettings = physicsSettings,
                 localPlatterRotation = localPlatterRotation,
                 angularVelocity = angularVelocity,
                 averageRadius = averageRadius,
@@ -132,7 +153,7 @@ class MainActivity : ComponentActivity() {
 
         configureGestureExclusion()
 
-        connectToBackend(backendIp)
+        connectToBackend(backendIp, physicsSettings)
     }
 
     private fun configureWindow() {
@@ -203,7 +224,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun connectToBackend(host: String) {
+    private fun connectToBackend(
+        host: String,
+        requestedPhysicsSettings: PhysicsSettings
+    ) {
         connectionTimeout?.let(mainHandler::removeCallbacks)
         connectionTimeout = null
         connectionAttempt += 1
@@ -220,8 +244,9 @@ class MainActivity : ComponentActivity() {
         val client = UdpClient(
             host = host,
             port = BACKEND_PORT,
+            physicsSettings = requestedPhysicsSettings,
 
-            onConnected = {
+            onConnected = { appliedSettings ->
                 runOnUiThread {
                     if (
                         attempt != connectionAttempt ||
@@ -232,6 +257,8 @@ class MainActivity : ComponentActivity() {
                     connectionTimeout?.let(mainHandler::removeCallbacks)
                     connectionTimeout = null
                     connectionStatus = BackendConnectionStatus.CONNECTED
+                    physicsSettings = appliedSettings
+                    savePhysicsSettings(appliedSettings)
                 }
             },
 
@@ -279,14 +306,29 @@ class MainActivity : ComponentActivity() {
         client.start()
     }
 
-    private fun reconnectToBackend(host: String) {
+    private fun reconnectToBackend(
+        host: String,
+        requestedPhysicsSettings: PhysicsSettings
+    ) {
         val trimmedHost = host.trim()
         backendIp = trimmedHost
+        physicsSettings = requestedPhysicsSettings.bounded()
         getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
             .edit()
             .putString(BACKEND_IP_KEY, trimmedHost)
             .apply()
-        connectToBackend(trimmedHost)
+        savePhysicsSettings(physicsSettings)
+        connectToBackend(trimmedHost, physicsSettings)
+    }
+
+    private fun savePhysicsSettings(settings: PhysicsSettings) {
+        getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
+            .edit()
+            .putFloat(FRICTION_KEY, settings.friction)
+            .putInt(VELOCITY_WINDOW_KEY, settings.velocityWindowMs)
+            .putInt(INPUT_RESET_GAP_KEY, settings.inputResetGapMs)
+            .putFloat(STOP_THRESHOLD_KEY, settings.stopThreshold)
+            .apply()
     }
 
     private fun updateAppearanceColor(

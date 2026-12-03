@@ -22,10 +22,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -43,12 +45,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.PI
+import kotlin.math.roundToInt
 import java.util.Locale
 
 enum class BackendConnectionStatus {
@@ -65,6 +69,31 @@ private enum class ScratchColorSetting(val label: String) {
     BACKGROUND("Background")
 }
 
+private enum class PhysicsSettingInfo(
+    val title: String,
+    val description: String
+) {
+    FRICTION(
+        "Friction",
+        "Controls how quickly the platter slows after you release it. " +
+                "Higher values make it slow down faster."
+    ),
+    VELOCITY_WINDOW(
+        "Velocity window",
+        "The recent touch-sample time span used to estimate platter speed. " +
+                "A longer window smooths the estimate but responds more slowly."
+    ),
+    INPUT_RESET_GAP(
+        "Input reset gap",
+        "If the time between touch samples exceeds this value, the velocity " +
+                "estimate resets. It must be at least as long as the velocity window."
+    ),
+    STOP_THRESHOLD(
+        "Stop threshold",
+        "After release, platter speeds below this value are treated as stopped."
+    )
+}
+
 @Composable
 fun ScratchScreen(
     connectionStatus: BackendConnectionStatus,
@@ -72,13 +101,14 @@ fun ScratchScreen(
     diskBackgroundColor: Color,
     linesColor: Color,
     backgroundColor: Color,
+    physicsSettings: PhysicsSettings,
     localPlatterRotation: Float,
     angularVelocity: Float,
     averageRadius: Float,
     touchAngle: Float,
     fingerCount: Int,
     lastTelemetryAt: Long,
-    onReconnect: (String) -> Unit,
+    onReconnect: (String, PhysicsSettings) -> Unit,
     onDiskBackgroundColorChanged: (Color) -> Unit,
     onLinesColorChanged: (Color) -> Unit,
     onBackgroundColorChanged: (Color) -> Unit,
@@ -89,7 +119,65 @@ fun ScratchScreen(
     var platterRotation by remember { mutableFloatStateOf(0f) }
     var settingsOpen by remember { mutableStateOf(false) }
     var editableBackendIp by remember(backendIp) { mutableStateOf(backendIp) }
+    var editablePhysicsSettings by remember(physicsSettings) {
+        mutableStateOf(physicsSettings.bounded())
+    }
+    var frictionText by remember(physicsSettings) {
+        mutableStateOf(formatPhysicsValue(physicsSettings.friction, 2))
+    }
+    var velocityWindowText by remember(physicsSettings) {
+        mutableStateOf(physicsSettings.velocityWindowMs.toString())
+    }
+    var inputResetGapText by remember(physicsSettings) {
+        mutableStateOf(physicsSettings.inputResetGapMs.toString())
+    }
+    var stopThresholdText by remember(physicsSettings) {
+        mutableStateOf(formatPhysicsValue(physicsSettings.stopThreshold, 3))
+    }
     var colorPickerTarget by remember { mutableStateOf<ScratchColorSetting?>(null) }
+    var physicsInfoTarget by remember {
+        mutableStateOf<PhysicsSettingInfo?>(null)
+    }
+
+    val parsedFriction = frictionText.toFloatOrNull()
+    val parsedVelocityWindow = velocityWindowText.toIntOrNull()
+    val parsedInputResetGap = inputResetGapText.toIntOrNull()
+    val parsedStopThreshold = stopThresholdText.toFloatOrNull()
+    val physicsInputValid =
+        parsedFriction?.let {
+            it.isFinite() && it in MIN_FRICTION..MAX_FRICTION
+        } == true &&
+                parsedVelocityWindow?.let {
+                    it in MIN_VELOCITY_WINDOW_MS..MAX_VELOCITY_WINDOW_MS
+                } == true &&
+                parsedInputResetGap?.let {
+                    it >= maxOf(
+                        MIN_INPUT_RESET_GAP_MS,
+                        parsedVelocityWindow ?: MIN_VELOCITY_WINDOW_MS
+                    ) && it <= MAX_INPUT_RESET_GAP_MS
+                } == true &&
+                parsedStopThreshold?.let {
+                    it.isFinite() && it in MIN_STOP_THRESHOLD..MAX_STOP_THRESHOLD
+                } == true
+    val requestedPhysicsSettings = PhysicsSettings(
+        friction = parsedFriction?.takeIf { it.isFinite() }
+            ?: editablePhysicsSettings.friction,
+        velocityWindowMs = parsedVelocityWindow
+            ?: editablePhysicsSettings.velocityWindowMs,
+        inputResetGapMs = parsedInputResetGap
+            ?: editablePhysicsSettings.inputResetGapMs,
+        stopThreshold = parsedStopThreshold
+            ?: editablePhysicsSettings.stopThreshold
+    ).bounded()
+
+    fun updatePhysicsDraft(settings: PhysicsSettings) {
+        val boundedSettings = settings.bounded()
+        editablePhysicsSettings = boundedSettings
+        frictionText = formatPhysicsValue(boundedSettings.friction, 2)
+        velocityWindowText = boundedSettings.velocityWindowMs.toString()
+        inputResetGapText = boundedSettings.inputResetGapMs.toString()
+        stopThresholdText = formatPhysicsValue(boundedSettings.stopThreshold, 3)
+    }
 
     val currentVelocity by rememberUpdatedState(angularVelocity)
     val currentTelemetryAt by rememberUpdatedState(lastTelemetryAt)
@@ -193,7 +281,13 @@ fun ScratchScreen(
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
                 Button(
-                    onClick = { onReconnect(editableBackendIp) },
+                    onClick = {
+                        onReconnect(
+                            editableBackendIp,
+                            requestedPhysicsSettings
+                        )
+                    },
+                    enabled = physicsInputValid,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
@@ -217,6 +311,163 @@ fun ScratchScreen(
                         unfocusedBorderColor = Color.DarkGray
                     )
                 )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Physics settings", color = Color.White)
+                    TextButton(
+                        onClick = {
+                            updatePhysicsDraft(PhysicsSettings())
+                        }
+                    ) {
+                        Text("Default", color = Color.White)
+                    }
+                }
+                Text(
+                    "Changes apply when reconnecting.",
+                    color = Color.LightGray,
+                    fontSize = 12.sp
+                )
+
+                PhysicsSettingControl(
+                    label = "Friction",
+                    value = editablePhysicsSettings.friction,
+                    textValue = frictionText,
+                    valueRange = MIN_FRICTION..MAX_FRICTION,
+                    unit = "s⁻¹",
+                    onInfo = {
+                        physicsInfoTarget = PhysicsSettingInfo.FRICTION
+                    },
+                    isError = parsedFriction?.let {
+                        !it.isFinite() || it !in MIN_FRICTION..MAX_FRICTION
+                    } != false,
+                    onSliderChange = { value ->
+                        updatePhysicsDraft(
+                            editablePhysicsSettings.copy(friction = value)
+                        )
+                    },
+                    onTextChange = { value ->
+                        frictionText = value
+                        value.toFloatOrNull()
+                            ?.takeIf { it.isFinite() }
+                            ?.let {
+                                editablePhysicsSettings = editablePhysicsSettings
+                                    .copy(friction = it)
+                                    .bounded()
+                            }
+                    }
+                )
+
+                PhysicsSettingControl(
+                    label = "Velocity window",
+                    value = editablePhysicsSettings.velocityWindowMs.toFloat(),
+                    textValue = velocityWindowText,
+                    valueRange = MIN_VELOCITY_WINDOW_MS.toFloat()..
+                            MAX_VELOCITY_WINDOW_MS.toFloat(),
+                    unit = "ms",
+                    onInfo = {
+                        physicsInfoTarget = PhysicsSettingInfo.VELOCITY_WINDOW
+                    },
+                    isError = parsedVelocityWindow?.let {
+                        it !in MIN_VELOCITY_WINDOW_MS..MAX_VELOCITY_WINDOW_MS
+                    } != false,
+                    onSliderChange = { value ->
+                        updatePhysicsDraft(
+                            editablePhysicsSettings.copy(
+                                velocityWindowMs = value.roundToInt()
+                            )
+                        )
+                    },
+                    onTextChange = { value ->
+                        velocityWindowText = value
+                        value.toIntOrNull()?.let {
+                            editablePhysicsSettings = editablePhysicsSettings
+                                .copy(velocityWindowMs = it)
+                                .bounded()
+                        }
+                    }
+                )
+
+                PhysicsSettingControl(
+                    label = "Input reset gap",
+                    value = editablePhysicsSettings.inputResetGapMs.toFloat(),
+                    textValue = inputResetGapText,
+                    valueRange = maxOf(
+                        MIN_INPUT_RESET_GAP_MS,
+                        editablePhysicsSettings.velocityWindowMs
+                    ).toFloat()..MAX_INPUT_RESET_GAP_MS.toFloat(),
+                    unit = "ms",
+                    onInfo = {
+                        physicsInfoTarget = PhysicsSettingInfo.INPUT_RESET_GAP
+                    },
+                    isError = parsedInputResetGap?.let {
+                        it < maxOf(
+                            MIN_INPUT_RESET_GAP_MS,
+                            parsedVelocityWindow ?: MIN_VELOCITY_WINDOW_MS
+                        ) || it > MAX_INPUT_RESET_GAP_MS
+                    } != false,
+                    onSliderChange = { value ->
+                        updatePhysicsDraft(
+                            editablePhysicsSettings.copy(
+                                inputResetGapMs = value.roundToInt()
+                            )
+                        )
+                    },
+                    onTextChange = { value ->
+                        inputResetGapText = value
+                        value.toIntOrNull()?.let {
+                            editablePhysicsSettings = editablePhysicsSettings
+                                .copy(inputResetGapMs = it)
+                                .bounded()
+                        }
+                    }
+                )
+
+                PhysicsSettingControl(
+                    label = "Stop threshold",
+                    value = editablePhysicsSettings.stopThreshold,
+                    textValue = stopThresholdText,
+                    valueRange = MIN_STOP_THRESHOLD..MAX_STOP_THRESHOLD,
+                    unit = "rad/s",
+                    onInfo = {
+                        physicsInfoTarget = PhysicsSettingInfo.STOP_THRESHOLD
+                    },
+                    isError = parsedStopThreshold?.let {
+                        !it.isFinite() ||
+                                it !in MIN_STOP_THRESHOLD..MAX_STOP_THRESHOLD
+                    } != false,
+                    onSliderChange = { value ->
+                        updatePhysicsDraft(
+                            editablePhysicsSettings.copy(stopThreshold = value)
+                        )
+                    },
+                    onTextChange = { value ->
+                        stopThresholdText = value
+                        value.toFloatOrNull()
+                            ?.takeIf { it.isFinite() }
+                            ?.let {
+                                editablePhysicsSettings = editablePhysicsSettings
+                                    .copy(stopThreshold = it)
+                                    .bounded()
+                            }
+                    }
+                )
+
+                Button(
+                    onClick = {
+                        onReconnect(
+                            editableBackendIp,
+                            requestedPhysicsSettings
+                        )
+                    },
+                    enabled = physicsInputValid,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Apply settings")
+                }
 
                 ColorSettingRow(
                     label = "Disk background",
@@ -280,6 +531,14 @@ fun ScratchScreen(
             }
         )
     }
+
+    physicsInfoTarget?.let { target ->
+        PhysicsInfoDialog(
+            title = target.title,
+            description = target.description,
+            onDismiss = { physicsInfoTarget = null }
+        )
+    }
 }
 
 @Composable
@@ -305,6 +564,102 @@ private fun ColorSettingRow(
             )
             TextButton(onClick = onDefault) {
                 Text("Default", color = Color.White)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhysicsSettingControl(
+    label: String,
+    value: Float,
+    textValue: String,
+    valueRange: ClosedFloatingPointRange<Float>,
+    unit: String,
+    onInfo: () -> Unit,
+    isError: Boolean,
+    onSliderChange: (Float) -> Unit,
+    onTextChange: (String) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(label, color = Color.White)
+            TextButton(onClick = onInfo) {
+                Text("(i)", color = Color.White)
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Slider(
+                value = value.coerceIn(valueRange),
+                onValueChange = onSliderChange,
+                valueRange = valueRange,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = textValue,
+                onValueChange = onTextChange,
+                label = { Text(unit) },
+                isError = isError,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = if (unit == "ms") {
+                        KeyboardType.Number
+                    } else {
+                        KeyboardType.Decimal
+                    }
+                ),
+                modifier = Modifier.width(88.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    focusedLabelColor = Color.White,
+                    unfocusedLabelColor = Color.White,
+                    cursorColor = Color.White,
+                    focusedBorderColor = Color.LightGray,
+                    unfocusedBorderColor = Color.DarkGray,
+                    errorTextColor = Color.White,
+                    errorLabelColor = Color(0xFFFF8A80),
+                    errorBorderColor = Color(0xFFFF8A80)
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun PhysicsInfoDialog(
+    title: String,
+    description: String,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier.widthIn(max = 360.dp),
+            shape = androidx.compose.material3.MaterialTheme.shapes.large,
+            color = Color(0xFF303030)
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(title, color = Color.White, fontSize = 20.sp)
+                Text(description, color = Color.LightGray)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Button(onClick = onDismiss) {
+                        Text("Got it", color = Color.White)
+                    }
+                }
             }
         }
     }
@@ -435,6 +790,9 @@ private val COLOR_PALETTE = listOf(
 
 private fun formatColorHex(color: Color): String =
     String.format(Locale.US, "#%06X", color.toArgb() and 0x00FFFFFF)
+
+private fun formatPhysicsValue(value: Float, decimals: Int): String =
+    String.format(Locale.US, "%.${decimals}f", value)
 
 private fun parseColorHex(value: String): Color? {
     val hexValue = value.removePrefix("#")

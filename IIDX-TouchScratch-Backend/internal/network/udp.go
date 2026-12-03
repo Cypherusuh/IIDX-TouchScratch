@@ -19,6 +19,7 @@ func ListenUDP(
 	address string,
 	onTouch func(protocol.Packet),
 	onTick func() *protocol.Packet,
+	onConfigure func(protocol.Packet) protocol.Packet,
 ) error {
 	addr, err := net.ResolveUDPAddr("udp", address)
 	if err != nil {
@@ -119,6 +120,32 @@ func ListenUDP(
 
 				if _, err := conn.WriteToUDP(ack, activeRemote); err != nil {
 					log.Printf("Failed to send ACK: %v", err)
+				}
+
+			case protocol.TypePhysicsConfig:
+				if packet.SessionID != activeSession ||
+					activeSession == 0 ||
+					activeRemote == nil ||
+					!received.remote.IP.Equal(activeRemote.IP) ||
+					received.remote.Port != activeRemote.Port {
+					continue
+				}
+
+				if onConfigure == nil {
+					log.Println("Ignoring physics configuration: no handler")
+					continue
+				}
+
+				configAck := onConfigure(packet)
+				configAck.Type = protocol.TypePhysicsConfigAck
+				configAck.SessionID = activeSession
+				configAck.Sequence = packet.Sequence
+
+				if _, err := conn.WriteToUDP(
+					protocol.Encode(configAck),
+					activeRemote,
+				); err != nil {
+					log.Printf("Failed to send physics config ACK: %v", err)
 				}
 
 			case protocol.TypeTouch, protocol.TypeRelease:

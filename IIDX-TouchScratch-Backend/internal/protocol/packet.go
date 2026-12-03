@@ -10,25 +10,31 @@ const (
 	PacketSize = 40
 	Version    = 2
 
-	TypeHello     = 1
-	TypeTouch     = 2
-	TypeHeartbeat = 3
-	TypeAck       = 4
-	TypeTelemetry = 5
-	TypeRelease   = 6
+	TypeHello            = 1
+	TypeTouch            = 2
+	TypeHeartbeat        = 3
+	TypeAck              = 4
+	TypeTelemetry        = 5
+	TypeRelease          = 6
+	TypePhysicsConfig    = 7
+	TypePhysicsConfigAck = 8
 )
 
 var magic = [4]byte{'I', 'D', 'X', 'T'}
 
 type Packet struct {
-	Type          uint8
-	SessionID     uint64
-	Sequence      uint32
-	Timestamp     uint64
-	DeltaAngle    float32
-	AverageRadius float32
-	TouchAngle    float32
-	FingerCount   uint8
+	Type             uint8
+	SessionID        uint64
+	Sequence         uint32
+	Timestamp        uint64
+	DeltaAngle       float32
+	AverageRadius    float32
+	TouchAngle       float32
+	FingerCount      uint8
+	Friction         float32
+	StopThreshold    float32
+	VelocityWindowMS uint32
+	InputResetGapMS  uint32
 }
 
 func Encode(p Packet) []byte {
@@ -40,10 +46,21 @@ func Encode(p Packet) []byte {
 
 	binary.LittleEndian.PutUint64(data[8:16], p.SessionID)
 	binary.LittleEndian.PutUint32(data[16:20], p.Sequence)
-	binary.LittleEndian.PutUint64(data[20:28], p.Timestamp)
+	timestamp := p.Timestamp
+	if p.Type == TypePhysicsConfig || p.Type == TypePhysicsConfigAck {
+		timestamp = uint64(p.VelocityWindowMS)<<32 |
+			uint64(p.InputResetGapMS)
+	}
+	binary.LittleEndian.PutUint64(data[20:28], timestamp)
 
-	binary.LittleEndian.PutUint32(data[28:32], math.Float32bits(p.DeltaAngle))
-	binary.LittleEndian.PutUint32(data[32:36], math.Float32bits(p.AverageRadius))
+	deltaAngle := p.DeltaAngle
+	averageRadius := p.AverageRadius
+	if p.Type == TypePhysicsConfig || p.Type == TypePhysicsConfigAck {
+		deltaAngle = p.Friction
+		averageRadius = p.StopThreshold
+	}
+	binary.LittleEndian.PutUint32(data[28:32], math.Float32bits(deltaAngle))
+	binary.LittleEndian.PutUint32(data[32:36], math.Float32bits(averageRadius))
 
 	// Encode angle in the range [-PI, PI] as a signed 16-bit value.
 	angle := math.Max(-math.Pi, math.Min(math.Pi, float64(p.TouchAngle)))
@@ -71,7 +88,7 @@ func Decode(data []byte) (Packet, error) {
 	encodedAngle := int16(binary.LittleEndian.Uint16(data[37:39]))
 	touchAngle := float32(float64(encodedAngle) / 32767 * math.Pi)
 
-	return Packet{
+	packet := Packet{
 		Type:          data[5],
 		SessionID:     binary.LittleEndian.Uint64(data[8:16]),
 		Sequence:      binary.LittleEndian.Uint32(data[16:20]),
@@ -80,5 +97,15 @@ func Decode(data []byte) (Packet, error) {
 		AverageRadius: math.Float32frombits(binary.LittleEndian.Uint32(data[32:36])),
 		FingerCount:   data[36],
 		TouchAngle:    touchAngle,
-	}, nil
+	}
+
+	if packet.Type == TypePhysicsConfig ||
+		packet.Type == TypePhysicsConfigAck {
+		packet.Friction = packet.DeltaAngle
+		packet.StopThreshold = packet.AverageRadius
+		packet.VelocityWindowMS = uint32(packet.Timestamp >> 32)
+		packet.InputResetGapMS = uint32(packet.Timestamp)
+	}
+
+	return packet, nil
 }

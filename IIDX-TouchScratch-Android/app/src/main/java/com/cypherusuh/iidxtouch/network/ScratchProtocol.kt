@@ -14,7 +14,11 @@ data class ScratchPacket(
     val deltaAngle: Float = 0f,
     val averageRadius: Float = 0f,
     val fingerCount: Int = 0,
-    val touchAngle: Float = 0f
+    val touchAngle: Float = 0f,
+    val friction: Float = 0f,
+    val stopThreshold: Float = 0f,
+    val velocityWindowMs: Int = 0,
+    val inputResetGapMs: Int = 0
 )
 
 object ScratchProtocol {
@@ -26,6 +30,8 @@ object ScratchProtocol {
     const val TYPE_ACK = 4
     const val TYPE_TELEMETRY = 5
     const val TYPE_RELEASE = 6
+    const val TYPE_PHYSICS_CONFIG = 7
+    const val TYPE_PHYSICS_CONFIG_ACK = 8
 
     private const val VERSION = 2
 
@@ -37,6 +43,26 @@ object ScratchProtocol {
     )
 
     fun encode(packet: ScratchPacket): ByteArray {
+        val isPhysicsConfig =
+            packet.type == TYPE_PHYSICS_CONFIG ||
+                    packet.type == TYPE_PHYSICS_CONFIG_ACK
+        val encodedTimestamp = if (isPhysicsConfig) {
+            (packet.velocityWindowMs.toLong() shl 32) or
+                    (packet.inputResetGapMs.toLong() and 0xFFFFFFFFL)
+        } else {
+            packet.timestamp
+        }
+        val encodedDeltaAngle = if (isPhysicsConfig) {
+            packet.friction
+        } else {
+            packet.deltaAngle
+        }
+        val encodedAverageRadius = if (isPhysicsConfig) {
+            packet.stopThreshold
+        } else {
+            packet.averageRadius
+        }
+
         val angle = packet.touchAngle.coerceIn(
             -PI.toFloat(),
             PI.toFloat()
@@ -56,10 +82,10 @@ object ScratchProtocol {
 
                 putLong(packet.sessionId)
                 putInt(packet.sequence)
-                putLong(packet.timestamp)
+                putLong(encodedTimestamp)
 
-                putFloat(packet.deltaAngle)
-                putFloat(packet.averageRadius)
+                putFloat(encodedDeltaAngle)
+                putFloat(encodedAverageRadius)
 
                 put(packet.fingerCount.toByte())
                 putShort(encodedAngle.toShort())
@@ -92,6 +118,8 @@ object ScratchProtocol {
 
         val encodedAngle = buffer.short.toInt()
         val touchAngle = encodedAngle / 32767f * PI.toFloat()
+        val isPhysicsConfig =
+            type == TYPE_PHYSICS_CONFIG || type == TYPE_PHYSICS_CONFIG_ACK
 
         return ScratchPacket(
             type = type,
@@ -101,7 +129,19 @@ object ScratchProtocol {
             deltaAngle = deltaAngle,
             averageRadius = averageRadius,
             fingerCount = fingerCount,
-            touchAngle = touchAngle
+            touchAngle = touchAngle,
+            friction = if (isPhysicsConfig) deltaAngle else 0f,
+            stopThreshold = if (isPhysicsConfig) averageRadius else 0f,
+            velocityWindowMs = if (isPhysicsConfig) {
+                (timestamp ushr 32).toInt()
+            } else {
+                0
+            },
+            inputResetGapMs = if (isPhysicsConfig) {
+                timestamp.toInt()
+            } else {
+                0
+            }
         )
     }
 }
